@@ -1,0 +1,143 @@
+import string
+import requests
+from bs4 import BeautifulSoup
+import os
+import sys
+
+BASE_URL = 'https://www.nature.com'
+
+
+def get_articles_on_page(page_url, article_type):
+    """
+    Fetches the HTML of a page and returns a list of dictionaries for articles
+    matching the specified type.
+
+    Args:
+        page_url (str): The URL of the page to scrape.
+        article_type (str): The type of article to filter for (e.g., "News", "Research").
+
+    Returns:
+        list: A list of dictionaries, where each dictionary contains the 'description'
+              (title) and 'url' of an article.
+    """
+    article_list = []
+
+    try:
+        url = BASE_URL + page_url
+        # Use an appropriate User-Agent to mimic a browser and avoid being blocked
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/58.0.3029.110 Safari/537.3'}
+        response = requests.get(url, headers=headers)
+        response.raise_for_status()  # Raise an exception for bad status codes (4xx or 5xx)
+    except requests.exceptions.RequestException as e:
+        print(f"Error fetching page {url}: {e}", file=sys.stderr)
+        return article_list
+
+    soup = BeautifulSoup(response.content, 'html.parser')
+
+    # Find all articles that match the provided article_type
+    article_spans = soup.find_all('span', {'class': 'c-meta__type'}, string=article_type)
+
+    for article_span in article_spans:
+        # Find the parent <article> tag for each span
+        article = article_span.find_parent('article')
+
+        # Extract the article description (title) and URL
+        article_link = article.find('a', {'data-track-action': 'view article'})
+        if article_link:
+            article_list.append({
+                'description': article_link.text.strip(),
+                'url': article_link.get('href')
+            })
+
+    return article_list
+
+
+def save_article_to_file(article_url, file_path):
+    """
+    Fetches the content of a single article and saves its body to a text file.
+
+    Args:
+        article_url (str): The unique URL of the article.
+        file_path (str): The full path to the file where the content will be saved.
+    """
+    try:
+        url = BASE_URL + article_url
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/58.0.3029.110 Safari/537.3'}
+        response = requests.get(url, headers=headers)
+        response.raise_for_status()
+    except requests.exceptions.RequestException as e:
+        print(f"Error fetching article {url}: {e}", file=sys.stderr)
+        return
+
+    soup = BeautifulSoup(response.content, 'html.parser')
+
+    # The article body is typically within a 'p' tag with the class 'article__teaser'
+    # on the article list page. Let's find the main article body on the full page.
+    # The new structure for the full article page often uses a div with class 'article-item__body'.
+    body_text_element = soup.find('div', {'class': 'article__body'})
+
+    # If the full body is not found, try the teaser as a fallback
+    if not body_text_element:
+        body_text_element = soup.find('p', {'class': 'article__teaser'})
+
+    if body_text_element:
+        # Get the clean text content from the element and strip trailing whitespace
+        body_text = body_text_element.get_text().strip()
+
+        # Save the content to the specified file path
+        with open(file_path, 'w', encoding='utf-8') as file:
+            file.write(body_text)
+        print(f"Saved article to: {file_path}")
+    else:
+        print(f"Could not find article body for {url}", file=sys.stderr)
+
+
+def main():
+    """
+    Main function to drive the web scraping process based on user input.
+    """
+    try:
+        num_pages_to_scrape = int(input("Enter the number of pages to scrape: "))
+        article_type_to_find = input("Enter the article type to filter for: ")
+    except ValueError:
+        print("Invalid input. Please enter a valid integer for the number of pages.", file=sys.stderr)
+        return
+
+    # Loop through each page from 1 up to the number of pages requested by the user
+    for page_number in range(1, num_pages_to_scrape + 1):
+        print(f"\n--- Processing Page {page_number} ---")
+
+        # Create a directory for the current page
+        page_folder = f"Page_{page_number}"
+        os.makedirs(page_folder, exist_ok=True)
+
+        # Construct the URL for the current page
+        list_page_url = f'/nature/articles?sort=PubDate&year=2020&page={page_number}'
+
+        # Scrape the current page for articles of the specified type
+        articles = get_articles_on_page(list_page_url, article_type_to_find)
+
+        if not articles:
+            print(
+                f"No articles of type '{article_type_to_find}' found on Page {page_number}. Folder '{page_folder}' remains empty.")
+        else:
+            # Loop through the found articles and save each one
+            for article in articles:
+                # Clean the filename: replace spaces with underscores and remove punctuation
+                file_name = article['description'].strip()
+                translator = str.maketrans(' ', '_', string.punctuation)
+                file_name = file_name.translate(translator)
+
+                # Construct the full file path including the page directory
+                file_path = os.path.join(page_folder, file_name + '.txt')
+
+                # Save the article content to the file
+                save_article_to_file(article['url'], file_path)
+
+    print("\nDone. All articles have been processed.")
+
+
+if __name__ == '__main__':
+    main()
